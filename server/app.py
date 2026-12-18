@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 try:
@@ -48,6 +48,9 @@ except ModuleNotFoundError:
     )
 
 DATA_DIR = Path(os.environ.get("SITE_DATA_DIR", "/opt/memory-archive/data"))
+FILE_LIMIT = 300 * 1024 ** 2
+FILE_SLOTS = threading.BoundedSemaphore(3)
+CONTACT_FILES = os.getenv("CONTACT_FILES_ENABLED") == "1"
 UPLOAD_DIR = Path(os.environ.get("SITE_UPLOAD_DIR", "/opt/memory-archive/uploads"))
 DB_PATH = DATA_DIR / "site.db"
 PROCESS_STARTED_AT = time.time()
@@ -615,6 +618,14 @@ def initialize():
               status TEXT NOT NULL DEFAULT 'visible',
               created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS files (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              storage TEXT UNIQUE NOT NULL,
+              title TEXT NOT NULL,
+              body TEXT NOT NULL,
+              size INTEGER NOT NULL,
+              created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS submissions (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               nickname TEXT NOT NULL,
@@ -935,6 +946,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/content":
             with db() as connection:
                 settings = {row["key"]: row["value"] for row in connection.execute("SELECT key,value FROM settings")}
+                settings["contact_files_enabled"] = "1" if CONTACT_FILES else "0"
                 media = [dict(row) for row in connection.execute(
                     "SELECT id,url,thumbnail_url,video_url,title,meta,body,taken_at,sort_order,sort_manual,show_on_home,show_in_3d,show_in_stories,created_at FROM media ORDER BY sort_order ASC, id ASC"
                 )]
@@ -960,6 +972,23 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/admin/comments":
                     rows = connection.execute("SELECT * FROM comments ORDER BY id DESC LIMIT 500").fetchall()
                     return self.send_json(200, {"comments": [dict(row) for row in rows]})
+                if path == "/api/admin/files":
+                    rows = connection.execute("SELECT id,title,body,size,created_at FROM files ORDER BY id DESC")
+                    return self.send_json(200, {"files": [dict(row) for row in rows]})
+                download = re.fullmatch(r"/api/admin/files/([0-9]{1,18})", path)
+                if download:
+                    row = connection.execute("SELECT * FROM files WHERE id=?", download.groups()).fetchone()
+                    if not row or not (DATA_DIR / "private-files" / row["storage"]).is_file():
+                        return self.send_json(404, {"error": "文件不存在"})
+                    with (DATA_DIR / "private-files" / row["storage"]).open("rb") as source:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/octet-stream")
+                        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(row["title"]))
+                        self.send_header("Content-Length", str(row["size"]))
+                        self.send_header("Cache-Control", "private, no-store")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.end_headers()
+                        return shutil.copyfileobj(source, self.wfile, 1024**2)
                 if path == "/api/admin/submissions":
                     rows = connection.execute("SELECT * FROM submissions ORDER BY id DESC LIMIT 500").fetchall()
                     return self.send_json(200, {"submissions": [dict(row) for row in rows]})
@@ -987,8 +1016,57 @@ class Handler(BaseHTTPRequestHandler):
                     })
         return self.send_json(404, {"error": "未找到接口"})
 
+    def receive_file(self):
+        self.close_connection = True
+        length = self.headers.get("Content-Length", "")
+        if not re.fullmatch("[0-9]{1,12}", length) or self.headers.get("Transfer-Encoding"):
+            return self.send_json(400, {"error": "文件长度无效"})
+        size = int(length)
+        if size > FILE_LIMIT:
+            return self.send_json(413, {"error": "文件不能超过 300 MB"})
+        title = unquote(self.headers.get("X-File-Name", "")).strip()
+        body = unquote(self.headers.get("X-File-Note", "")).strip()
+        if not size or not title or len(title) > 255 or len(body) > 300 or re.search(r'[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]', title):
+            return self.send_json(400, {"error": "请选择非空文件并检查文件名和留言"})
+        if not FILE_SLOTS.acquire(False):
+            return self.send_json(429, {"error": "上传繁忙，请稍后重试"})
+        folder = DATA_DIR / "private-files"
+        target = folder / uuid.uuid4().hex
+        saved = False
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            with db() as connection:
+                used, count = connection.execute("SELECT coalesce(sum(size),0), count(*) FROM files").fetchone()
+            if used + size > 10 * 1024**3 or count >= 10000 or shutil.disk_usage(folder).free < size + 1024**3:
+                return self.send_json(507, {"error": "收件空间不足，请联系站长"})
+            self.connection.settimeout(90)
+            with target.open("xb") as output:
+                remaining = size
+                while remaining:
+                    chunk = self.rfile.read(min(remaining, 1024**2))
+                    if not chunk:
+                        raise OSError("Incomplete upload")
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            with db() as connection:
+                connection.execute("INSERT INTO files(storage,title,body,size,created_at) VALUES(?,?,?,?,?)",
+                                   (target.name, title, body, size, now_iso()))
+            saved = True
+        except (OSError, sqlite3.Error):
+            return self.send_json(503, {"error": "文件保存失败，请稍后重试"})
+        finally:
+            FILE_SLOTS.release()
+            if not saved and target.exists():
+                target.unlink()
+        return self.send_json(201, {"ok": True})
+
     def do_POST(self):
         path = self.route()
+        if path == "/api/contact-files":
+            self.close_connection = True
+            if not CONTACT_FILES:
+                return self.send_json(403, {"error": "未开启附件接收"})
+            return self.receive_file()
         if notes.dispatch(self, db, "POST", path):
             return
         if desktop_pet.dispatch(self, db, 'POST', path):
@@ -1492,6 +1570,17 @@ class Handler(BaseHTTPRequestHandler):
             return dispatch_admin_app_delete(self, path)
         if not self.require_admin():
             return self.send_json(401, {"error": "请重新登录"})
+        file_match = re.fullmatch(r"/api/admin/files/([0-9]{1,18})", path)
+        if file_match:
+            with db() as connection:
+                row = connection.execute("SELECT storage FROM files WHERE id=?", file_match.groups()).fetchone()
+                if row:
+                    try:
+                        (DATA_DIR / "private-files" / row["storage"]).unlink(missing_ok=True)
+                    except OSError:
+                        return self.send_json(409, {"error": "文件正在使用或无法删除"})
+                    connection.execute("DELETE FROM files WHERE id=?", file_match.groups())
+            return self.send_json(200, {"ok": True})
         match = re.fullmatch(r"/api/admin/(comments|submissions|media)/(\d+)", path)
         if not match:
             return self.send_json(404, {"error": "未找到接口"})

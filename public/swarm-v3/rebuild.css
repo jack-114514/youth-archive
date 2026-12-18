@@ -1,0 +1,150 @@
+.into-swarm-launch,
+.into-swarm-tools button {
+  appearance: none;
+  border: 1px solid #58746c;
+  border-radius: 999px;
+  background: #142a28;
+  color: #f4fff0;
+  cursor: pointer;
+  font: 650 13px/1 system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.into-swarm-launch {
+  position: fixed;
+  z-index: 80;
+  inset-inline-start: max(16px, env(safe-area-inset-left));
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 0 15px;
+  min-height: 44px;
+  box-shadow: 0 5px 18px #10292838;
+}
+
+body:has(.ix-hero.is-active):not(:has(.ix-welcome-layer, .ix-modal, [aria-modal="true"])) > .into-swarm-launch {
+  display: inline-flex;
+}
+
+.into-swarm-launch span {
+  color: #d7f98a;
+  font-size: 19px;
+}
+
+html.into-swarm-playing {
+  background: radial-gradient(circle, #42605b 1px, transparent 1px) 0 0 / 24px 24px, #10201f;
+}
+
+html.into-swarm-playing body { background: transparent; }
+
+.into-swarm-playing .ix-site,
+.into-swarm-playing [data-swarm-build="waiting"] {
+  visibility: hidden !important;
+}
+
+.into-swarm-playing [data-swarm-build="placed"] {
+  visibility: visible !important;
+}
+
+.into-swarm-playing .into-swarm-launch { opacity: 0; }
+
+[data-swarm-scroll] {
+  scroll-behavior: auto !important;
+  overflow-anchor: none;
+}
+
+.into-swarm-launch:hover,
+.into-swarm-tools button:hover {
+  background: #284a42;
+}
+
+.into-swarm-launch:focus-visible,
+.into-swarm-tools button:focus-visible {
+  outline: 2px solid #d7f98a;
+  outline-offset: 3px;
+}
+
+.into-swarm-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.into-swarm-dialog::backdrop {
+  background: transparent;
+}
+
+.into-swarm-dialog canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.into-swarm-tools {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 3vw, 36px);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 9px 11px 11px 16px;
+  border: 1px solid #4d6963;
+  border-radius: 15px;
+  background: #152a28;
+  color: #eff9eb;
+  box-shadow: 0 8px 30px #10232170;
+  font: 600 14px/1.4 system-ui, sans-serif;
+}
+
+.into-swarm-tools small,
+.into-swarm-tools strong {
+  display: block;
+}
+
+.into-swarm-tools small {
+  margin-bottom: 2px;
+  color: #b3d3c5;
+  font-size: 10px;
+  letter-spacing: .1em;
+}
+
+.into-swarm-tools button {
+  padding: 0 12px;
+  min-height: 44px;
+}
+
+.into-swarm-tools button:focus-visible {
+  outline-offset: -3px;
+}
+
+.into-swarm-tools i {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  transform: scaleX(0);
+  transform-origin: left center;
+  background: #d7f98a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body:has(.ix-hero.is-active) > .into-swarm-launch.into-swarm-launch {
+    display: none;
+  }
+}

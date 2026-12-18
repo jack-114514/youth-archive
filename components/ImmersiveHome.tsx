@@ -307,6 +307,112 @@ function MemoryRiver({ memories, onClose, origin, galaxySettings }: { memories: 
   return <>{phase !== "expanding" && <Suspense fallback={null}><MemoryGalaxy memories={memories} onClose={onClose} revealStarted={revealStarted} onSceneReady={() => setSceneReady(true)} settings={galaxySettings} /></Suspense>}{phase !== "done" && <div className={`ix-galaxy-entry is-${phase}`} style={entryStyle}><div className="ix-galaxy-entry-copy"><span>MEMORY ARCHIVE / AWAKENING</span><strong>我们把散落的光，重新连成一棵树</strong><small>请稍候，记忆正在苏醒</small></div></div>}</>;
 }
 
+function ContactFiles() {
+  const [progress, setProgress] = useState<number | null>(null);
+  const [message, setMessage] = useState("");
+  const [selected, select] = useState<File[]>([]);
+  const total = selected.reduce((sum, file) => sum + file.size, 0);
+  const limit = 300 * 1024 ** 2;
+  const sizeText = (bytes: number) => bytes < 1048576 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(2) + " MB";
+  const [hover, setHover] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const active = useRef<XMLHttpRequest | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  function stage(files: FileList | null) {
+    if (!files?.length || active.current) return;
+    const next = [...selected, ...Array.from(files)];
+    if (next.some(file => !file.size)) return setMessage("未添加这批文件，请移除空文件或文件夹后重试");
+    if (next.reduce((sum, file) => sum + file.size, 0) > limit) return setMessage("未添加这批文件，单次合计不能超过 300 MB");
+    select(next);
+    setMessage("");
+  }
+
+  async function send(form: HTMLFormElement) {
+    if (active.current || !selected.length || total > limit) return;
+    const note = String(new FormData(form).get("note") || "");
+    let done = 0;
+    setProgress(0);
+    setMessage("");
+    try {
+      for (const file of selected) {
+        const xhr = new XMLHttpRequest();
+        active.current = xhr;
+        xhr.open("POST", "/api/contact-files");
+        xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+        xhr.setRequestHeader("X-File-Note", encodeURIComponent(note));
+        xhr.responseType = "json";
+        xhr.upload.onprogress = event => setProgress(Math.floor(100 * (done + event.loaded) / total));
+        await new Promise<void>((resolve, reject) => {
+          xhr.onloadend = () => {
+            if (xhr.status === 201 && xhr.response?.ok) resolve();
+            else reject(new Error(xhr.response?.error || "发送失败，请重试"));
+          };
+          xhr.send(file);
+        });
+        done += file.size;
+        select(current => current.slice(1));
+      }
+      form.reset();
+      setMessage("已发送 " + selected.length + " 个文件给管理员");
+    } catch (error) {
+      setMessage((error instanceof Error ? error.message : "发送失败") + "，未发送的文件已保留");
+    } finally {
+      active.current = null;
+      setProgress(null);
+    }
+  }
+
+  return <details className="ix-files" data-hover={hover}
+    onToggle={() => setHover(false)}
+    onDragOver={event => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      const allowed = event.currentTarget.open && !active.current;
+      event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+      setHover(allowed);
+    }}
+    onDragLeave={event => {
+      if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setHover(false);
+    }}
+    onDrop={event => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      setHover(false);
+      if (!event.currentTarget.open || active.current) return;
+      stage(event.dataTransfer.files);
+    }}>
+    <summary><small>FILES</small><strong>发送更多内容</strong><span aria-hidden="true">＋</span></summary>
+    <form onSubmit={event => event.preventDefault()}>
+      <input hidden className="ix-file-input" ref={picker} type="file" multiple disabled={progress !== null} onChange={e => {
+        stage(e.target.files);
+        e.target.value = "";
+      }} />
+      <button type="button" className="ix-file-picker" disabled={progress !== null} onClick={() => picker.current?.click()}>
+        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        {hover ? "松开加入待发送列表" : selected.length ? "继续添加文件" : "选择文件"}
+      </button>
+      <div className="ix-file-caption">
+        {selected.length ? "待发送 " + selected.length + " 个文件 · " + sizeText(total) + " / 300 MB" : "可多选或拖入此区域 · 单次合计最多 300 MB"}
+        <div>点击「发送文件」后才会上传</div>
+      </div>
+      {selected.length > 0 && <ul className="ix-pending-files">{selected.map((file, index) =>
+        <li key={index}><span>{file.name}</span><span>{sizeText(file.size)}</span>
+          <button type="button" disabled={progress !== null} aria-label={"移除 " + file.name} onClick={() => {
+            select(current => current.filter((_, i) => i !== index));
+            setMessage("");
+          }}>移除</button></li>
+      )}</ul>}
+      <input name="note" maxLength={300} placeholder="给管理员留言（选填）" aria-label="给管理员留言" disabled={progress !== null} />
+      <button type="button" onClick={event => {
+        const form = event.currentTarget.form;
+        if (form) void send(form);
+      }} disabled={!selected.length || total > limit || progress !== null}>{progress === null ? "发送文件" : "发送中 " + progress + "% · 请勿关闭"}</button>
+      <div role="status">{message}</div>
+    </form>
+  </details>;
+}
+
 export default function ImmersiveHome({ initialRoute }: { initialRoute?: ArchiveRoute }) {
   const reduceMotion = useReducedMotion();
   const [currentRoute, setCurrentRoute] = useState<ArchiveRoute>(() => initialRoute ?? (typeof window !== "undefined" ? normalizeArchiveRoute(window.location.pathname) : "/"));
@@ -320,7 +426,7 @@ export default function ImmersiveHome({ initialRoute }: { initialRoute?: Archive
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [serverOnline, setServerOnline] = useState(false);
   const [stats, setStats] = useState<SiteStats>({ page_views: 0, media_count: 0, online: false });
-  const [settings, setSettings] = useState({ site_title: "我的记忆档案", footer_title: "我的记忆档案", footer_subtitle: "", hero_title: "把青春留在风经过的地方", profile_text: "一个正在校园里认真生活的普通人。喜欢傍晚六点的风、窗边的位置，还有把一闪而过的瞬间变成很久很久的记忆。", github_url: "", contact_email: "", contact_douyin_url: "", contact_custom_links: "[]", notes_title: "随手记", notes_body: "", timeline_items: JSON.stringify(defaultTimelineItems), ...defaultDisplaySettings, ...defaultGalaxySettings, ...defaultHomepageIntroSettings, ...defaultHomepageCopySettings, ...defaultHeroPresentationSettings, ...defaultHomeVisualSettings, ...defaultMusicSettings });
+  const [settings, setSettings] = useState({ contact_files_enabled: "0", site_title: "我的记忆档案", footer_title: "我的记忆档案", footer_subtitle: "", hero_title: "把青春留在风经过的地方", profile_text: "一个正在校园里认真生活的普通人。喜欢傍晚六点的风、窗边的位置，还有把一闪而过的瞬间变成很久很久的记忆。", github_url: "", contact_email: "", contact_douyin_url: "", contact_custom_links: "[]", notes_title: "随手记", notes_body: "", timeline_items: JSON.stringify(defaultTimelineItems), ...defaultDisplaySettings, ...defaultGalaxySettings, ...defaultHomepageIntroSettings, ...defaultHomepageCopySettings, ...defaultHeroPresentationSettings, ...defaultHomeVisualSettings, ...defaultMusicSettings });
   const [introNodes, setIntroNodes] = useState<HomepageIntroNode[]>(defaultHomepageIntroNodes);
   const [riverOpen, setRiverOpen] = useState(initialRoute === "/memory");
   const [riverOrigin, setRiverOrigin] = useState({ x: 0, y: 0 });
@@ -995,7 +1101,7 @@ export default function ImmersiveHome({ initialRoute }: { initialRoute?: Archive
       {expandedStory && <MediaLightbox src={expandedStory.url} title={expandedStory.title} meta={memoryMeta(expandedStory)} video={isVideoUrl(expandedStory.url)} onClose={() => setExpandedStory(null)} />}
       <AnimatePresence initial={false}>
       {selectedStory && <motion.div className="ix-modal ix-story-modal" onClick={() => setSelectedStory(null)} initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><motion.article className="ix-story-detail" role="dialog" aria-modal="true" aria-labelledby="story-detail-title" onClick={(event) => event.stopPropagation()} initial={reduceMotion ? false : { opacity: 0, y: 18, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: .99 }}><button type="button" className="ix-story-detail-close" onClick={() => setSelectedStory(null)} aria-label="关闭故事">×</button><div className="ix-story-detail-image"><button type="button" className="ix-story-detail-expand" onClick={() => setExpandedStory(selectedStory)} aria-label={`放大图片：${selectedStory.title}`}>{!isVideoUrl(selectedStory.url) && <img className="ix-story-detail-backdrop" src={selectedStory.url} alt="" aria-hidden="true" />}<MemoryVisual memory={selectedStory} alt={selectedStory.title} full /></button></div><div className="ix-story-detail-copy"><span>记忆 / 故事合集</span><h2 id="story-detail-title">{selectedStory.title}</h2><small>{memoryMeta(selectedStory)}</small><p>{selectedStory.body || "这段记忆还没有写下正文，但照片已经替我们保存了当时的光。"}</p></div></motion.article></motion.div>}
-      {contactOpen && <motion.div className="ix-modal ix-contact-modal" onClick={() => setContactOpen(false)} initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : .24 }}><motion.section className="ix-contact-panel" role="dialog" aria-modal="true" aria-labelledby="contact-title" onClick={(event) => event.stopPropagation()} initial={reduceMotion ? false : { opacity: 0, y: 16, scale: .985 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: .99 }} transition={{ duration: reduceMotion ? 0 : .3, ease: [.22, .7, .18, 1] }}><button type="button" className="ix-close" onClick={() => setContactOpen(false)} aria-label="关闭联系方式">×</button><p className="ix-kicker"><span /> CONTACT / MEMORY</p><h2 id="contact-title">和我们保持联系</h2><p>欢迎通过下面的方式，继续了解 我的记忆档案。</p><div className="ix-contact-links">{contactEmailHref && <a href={contactEmailHref}><small>EMAIL</small><strong>{contactEmail}</strong><span className="micro-arrow">↗</span></a>}{normalizeContactLink(settings.github_url) && <a href={normalizeContactLink(settings.github_url)} target="_blank" rel="noreferrer"><small>GITHUB</small><strong>开源代码仓库</strong><span className="micro-arrow">↗</span></a>}{normalizeContactLink(settings.contact_douyin_url) && <a href={normalizeContactLink(settings.contact_douyin_url)} target="_blank" rel="noreferrer"><small>抖音</small><strong>抖音主页</strong><span className="micro-arrow">↗</span></a>}{customContactLinks.map(({ label, url }, index) => <a key={`${label}-${index}`} href={url} target="_blank" rel="noopener noreferrer"><small>LINK</small><strong>{label}</strong><span className="micro-arrow">↗</span></a>)}{!contactEmailHref && !normalizeContactLink(settings.github_url) && !normalizeContactLink(settings.contact_douyin_url) && customContactLinks.length === 0 && <p className="ix-contact-empty">站长暂未公开联系方式。</p>}</div></motion.section></motion.div>}
+      {contactOpen && <motion.div className="ix-modal ix-contact-modal" onClick={() => setContactOpen(false)} initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : .24 }}><motion.section className="ix-contact-panel" role="dialog" aria-modal="true" aria-labelledby="contact-title" onClick={(event) => event.stopPropagation()} initial={reduceMotion ? false : { opacity: 0, y: 16, scale: .985 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: .99 }} transition={{ duration: reduceMotion ? 0 : .3, ease: [.22, .7, .18, 1] }}><button type="button" className="ix-close" onClick={() => setContactOpen(false)} aria-label="关闭联系方式">×</button><p className="ix-kicker"><span /> CONTACT / MEMORY</p><h2 id="contact-title">和我们保持联系</h2><p>欢迎通过下面的方式，继续了解 我的记忆档案。</p><div className="ix-contact-links">{contactEmailHref && <a href={contactEmailHref}><small>EMAIL</small><strong>{contactEmail}</strong><span className="micro-arrow">↗</span></a>}{normalizeContactLink(settings.github_url) && <a href={normalizeContactLink(settings.github_url)} target="_blank" rel="noreferrer"><small>GITHUB</small><strong>开源代码仓库</strong><span className="micro-arrow">↗</span></a>}{normalizeContactLink(settings.contact_douyin_url) && <a href={normalizeContactLink(settings.contact_douyin_url)} target="_blank" rel="noreferrer"><small>抖音</small><strong>抖音主页</strong><span className="micro-arrow">↗</span></a>}{customContactLinks.map(({ label, url }, index) => <a key={`${label}-${index}`} href={url} target="_blank" rel="noopener noreferrer"><small>LINK</small><strong>{label}</strong><span className="micro-arrow">↗</span></a>)}{!contactEmailHref && !normalizeContactLink(settings.github_url) && !normalizeContactLink(settings.contact_douyin_url) && customContactLinks.length === 0 && <p className="ix-contact-empty">站长暂未公开联系方式。</p>}{settings.contact_files_enabled === "1" && <ContactFiles />}</div></motion.section></motion.div>}
       {submissionOpen && <motion.div className="ix-modal" initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.28 }}><motion.form className="ix-submission" onSubmit={sendSubmission} initial={reduceMotion ? false : { opacity: 0, y: 18, scale: 0.985 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.99 }} transition={{ duration: reduceMotion ? 0 : 0.34, ease: [0.22, 0.7, 0.18, 1] }}><button type="button" className="ix-close" onClick={() => setSubmissionOpen(false)}>×</button><p className="ix-kicker"><span /> STORY DROP</p><h2>把你的故事，<br /><em>也放进时间里</em></h2><input required placeholder="故事标题" value={submission.title} onChange={(event) => setSubmission({ ...submission, title: event.target.value })} /><input type="email" placeholder="你的联系邮箱（选填）" value={submission.email} onChange={(event) => setSubmission({ ...submission, email: event.target.value })} autoComplete="email" /><textarea required placeholder="写下你想分享的校园片段……" value={submission.body} onChange={(event) => setSubmission({ ...submission, body: event.target.value })} /><label className="ix-drop">＋ 添加一张故事照片<input type="file" accept="image/*" onChange={async (event) => event.target.files?.[0] && setSubmission({ ...submission, image: await fileToData(event.target.files[0]) })} /></label>{contactEmailHref && <a className="ix-contact-email" href={contactEmailHref}>也可以直接发送邮件到 {contactEmail} <span className="micro-arrow">↗</span></a>}<button type="submit">投递到站长信箱 <span className="micro-arrow">↗</span></button></motion.form></motion.div>}
       </AnimatePresence>
       <AnimatePresence initial={false}>

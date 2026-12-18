@@ -175,3 +175,9 @@ The server persists native administrator login attempts. Changing usernames/netw
 ## New in v3.6.0 / Android 1.8.0+20
 
 Photo records automatically receive an uncropped WebP preview (longest edge 720px) when saved from the website or Android app. Existing custom previews and uploaded originals are retained; missing historical previews are filled on server startup. Both admin interfaces can create drafts, publish, edit, archive and restore journal entries. Visitors read published entries only. Other route sections are no longer mounted behind the campus grid.
+
+## Optional visitor attachments
+
+Anonymous uploads are off by default. Set `CONTACT_FILES_ENABLED=1` in the server’s `.env` and run `docker compose up -d --force-recreate backend`. Visitors can select or drop files and review them before sending. Allow up to 300 MiB per file and approximately 10 GiB or 10,000 files in total. Rate-limit requests at the proxy and monitor disk space.
+
+Admins can search, download and delete files. Scan untrusted downloads. Keep `/data/private-files` outside the web root. Restore `private-files.tar.gz` into the data volume root alongside the matching `site.db`.

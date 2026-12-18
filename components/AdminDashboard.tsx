@@ -24,6 +24,7 @@ import { defaultMusicSettings, normalizeMusicPlaylist, normalizeMusicVolume, typ
 type Row = Record<string, string | number | null>;
 type TimelineItem = { date: string; title: string; text: string };
 type MediaTarget = "primary" | "companion" | { id: number; field: "url" | "video_url" };
+type InboxView = "comments" | "submissions" | "files";
 type AdminDataTab = "comments" | "submissions" | "media";
 type AdminTab = "status" | AdminDataTab | "inbox" | "river" | "campus" | "timeline" | "notes" | "about" | "messages" | "images" | "intro" | "settings" | "music" | "account" | "pet";
 type MediaSectionTab = "media" | "river" | "campus";
@@ -832,7 +833,7 @@ export default function AdminDashboard() {
   const [accountEmailMask, setAccountEmailMask] = useState("");
   const [password, setPassword] = useState("");
   const [tab, setTab] = useState<AdminTab>("status");
-  const [inboxView, setInboxView] = useState<"comments" | "submissions">("comments");
+  const [inboxView, setInboxView] = useState<InboxView>("comments");
   const [rows, setRows] = useState<Row[]>([]);
   const [dirtyMediaIds, setDirtyMediaIds] = useState<number[]>([]);
   const [expandedMediaId, setExpandedMediaId] = useState<number | null>(null);
@@ -1092,18 +1093,23 @@ export default function AdminDashboard() {
     }
   };
 
-  const loadTab = async (target: AdminDataTab) => {
+  const [fileQuery, setFileQuery] = useState("");
+  const loadSequence = useRef(0);
+  const loadTab = async (target: AdminDataTab | "files") => {
+    const sequence = ++loadSequence.current;
+    if (target !== "media") setRows([]);
     setLoading(true);
     setMessage("");
     try {
       const data = await api(`/api/admin/${target}`, {}, token);
+      if (sequence !== loadSequence.current) return;
       setRows(data[target] || []);
       if (target === "media") setDirtyMediaIds([]);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "加载失败");
       if (String(error).includes("重新登录")) logout();
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   };
 
@@ -1194,7 +1200,7 @@ export default function AdminDashboard() {
     setDeleteDialog(null);
   };
 
-  const selectInboxView = (view: "comments" | "submissions") => {
+  const selectInboxView = (view: InboxView) => {
     setInboxView(view);
     selectTab("inbox");
   };
@@ -1593,9 +1599,24 @@ export default function AdminDashboard() {
     }
   };
 
-  const managedRows = isMediaSectionTab(tab) ? rows.filter((row) => Number(row[mediaSectionFlags[tab]] ?? 0) === 1) : rows;
+  const filesOpen = tab === "inbox" && inboxView === "files";
+  const downloadFile = async (id: number, name: string) => {
+    try {
+      const response = await fetch("/api/admin/files/" + id, { headers: { Authorization: "Bearer " + token } });
+      if (!response.ok || response.headers.get("Content-Type") !== "application/octet-stream") throw new Error();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch {
+      setMessage("下载失败，请刷新列表或重新登录");
+    }
+  };
+  const managedRows = filesOpen ? rows.filter(row => row.size && [row.title, row.body].some(value => String(value).toLowerCase().includes(fileQuery.trim().toLowerCase()))) : isMediaSectionTab(tab) ? rows.filter((row) => Number(row[mediaSectionFlags[tab]] ?? 0) === 1) : rows;
   const renderDataList = () => (
           <div className="admin-table-wrap">
+            {filesOpen && <><p style={{ padding: "16px 16px 0" }}>下载后文件仍保留在服务器，确认删除后才会移除。请谨慎打开陌生文件。</p><div className="file-search"><input type="search" aria-label="搜索文件名或留言" placeholder="搜索文件名或留言" value={fileQuery} onChange={event => setFileQuery(event.target.value)} /><button type="button" onClick={() => loadTab("files")}>刷新</button></div></>}
             {loading ? <div className="admin-empty">正在整理内容…</div> : managedRows.length === 0 ? <div className="admin-empty">这里暂时还没有内容</div> : (
               <div className={`admin-table ${isMediaSectionTab(tab) ? "media-table-list" : ""}`}>
                 {managedRows.map((row) => {
@@ -1652,8 +1673,11 @@ export default function AdminDashboard() {
                         </section>
                       </div>
                     </div></div>}
+                  </> : filesOpen ? <><div><strong style={{ overflowWrap: "anywhere" }}>{String(row.title)}</strong><time>{formatDate(row.created_at)}</time></div>
+                    <p>{String(row.body || "")}</p>
+                    <button type="button" className="file-download" onClick={() => downloadFile(Number(row.id), String(row.title))}>下载 · {Number(row.size) < 1048576 ? Math.ceil(Number(row.size) / 1024) + " KB" : (Number(row.size) / 1048576).toFixed(1) + " MB"}</button>
                   </> : <><div><strong>{String(row.nickname || row.title || "未命名")}</strong><time>{formatDate(row.created_at)}</time></div><h3>{tab === "submissions" || tab === "inbox" && inboxView === "submissions" ? String(row.title || "") : ""}</h3><p>{String(row.text || row.body || "")}</p>{(tab === "submissions" || tab === "inbox" && inboxView === "submissions") && row.email ? <a className="submission-email" href={`mailto:${String(row.email)}`}>邮件联系 {String(row.email)} <span className="micro-arrow">↗</span></a> : null}{row.image ? <a href={String(row.image)} target="_blank" rel="noreferrer">查看附图 <span className="micro-arrow">↗</span></a> : null}</>}</div>
-                  <button className="delete-row" onClick={() => requestDeletion(`删除“${String(row.nickname || row.title || "这条内容")}”？`, "确认后会永久删除整条内容及其信息，删除后无法恢复。", () => remove(Number(row.id)), "永久删除")}>删除</button>
+                  <button className="delete-row" onClick={() => requestDeletion(`删除“${String(row.nickname || row.title || "这条内容")}”？`, filesOpen ? "将永久删除服务器上的文件和收件记录，不影响已下载到本地的副本。" : "确认后会永久删除整条内容及其信息，删除后无法恢复。", () => remove(Number(row.id)), "永久删除")}>删除</button>
                 </article>})}
               </div>
             )}
@@ -1712,7 +1736,7 @@ export default function AdminDashboard() {
           ) : key === "inbox" ? (
             <div className="admin-nav-group" key="inbox">
               <button type="button" className={`admin-nav-parent${tab === "inbox" ? " is-current" : ""}`} aria-expanded={inboxMenuOpen} aria-controls="admin-inbox-submenu" onClick={() => { setInboxMenuOpen((open) => sidebarCollapsed || !open); if (sidebarCollapsed) { setSidebarCollapsed(false); localStorage.setItem("into-admin-sidebar-collapsed", "0"); } }} title={sidebarCollapsed ? label : undefined}><span>{icon}</span><b>{label}</b><i aria-hidden="true">⌄</i></button>
-              <div id="admin-inbox-submenu" className={`admin-nav-children admin-inbox-children${inboxMenuOpen ? " is-open" : ""}`} aria-hidden={!inboxMenuOpen} inert={!inboxMenuOpen}><div className="admin-nav-children-inner admin-inbox-children-inner"><button type="button" className={tab === "inbox" && inboxView === "comments" ? "active" : ""} aria-current={tab === "inbox" && inboxView === "comments" ? "page" : undefined} onClick={() => selectInboxView("comments")}><span>◉</span><b>留言管理</b></button><button type="button" className={tab === "inbox" && inboxView === "submissions" ? "active" : ""} aria-current={tab === "inbox" && inboxView === "submissions" ? "page" : undefined} onClick={() => selectInboxView("submissions")}><span>▣</span><b>投稿信箱</b></button></div></div>
+              <div id="admin-inbox-submenu" className={`admin-nav-children admin-inbox-children${inboxMenuOpen ? " is-open" : ""}`} aria-hidden={!inboxMenuOpen} inert={!inboxMenuOpen}><div className="admin-nav-children-inner admin-inbox-children-inner"><button type="button" className={tab === "inbox" && inboxView === "comments" ? "active" : ""} aria-current={tab === "inbox" && inboxView === "comments" ? "page" : undefined} onClick={() => selectInboxView("comments")}><span>◉</span><b>留言管理</b></button><button type="button" className={tab === "inbox" && inboxView === "submissions" ? "active" : ""} aria-current={tab === "inbox" && inboxView === "submissions" ? "page" : undefined} onClick={() => selectInboxView("submissions")}><span>▣</span><b>投稿信箱</b></button><button type="button" className={tab === "inbox" && inboxView === "files" ? "active" : ""} aria-current={tab === "inbox" && inboxView === "files" ? "page" : undefined} onClick={() => selectInboxView("files")}><span>⇩</span><b>更多内容</b></button></div></div>
             </div>
           ) : adminContentTabs.includes(key) ? null : (
             <button key={key} className={tab === key ? "active" : ""} onClick={() => selectTab(key)} title={sidebarCollapsed ? label : undefined}><span>{icon}</span><b>{label}</b></button>
@@ -1721,7 +1745,7 @@ export default function AdminDashboard() {
         <div className="sidebar-bottom"><a href="/" target="_blank"><span className="micro-arrow">↗</span><b>查看网站</b></a><button onClick={logout}><span>↩</span><b>退出后台</b></button></div>
       </aside>
       <section className="admin-main">
-        <header><div><p>CREATOR CONSOLE / 2026</p><h1>{tab === "inbox" ? inboxView === "comments" ? "留言管理" : "投稿信箱" : adminTabTitles[tab]}</h1></div><div className="admin-header-tools"><button className="admin-theme-toggle" type="button" aria-pressed={adminTheme === "dark"} onClick={() => { const nextTheme = adminTheme === "dark" ? "light" : "dark"; setAdminTheme(nextTheme); localStorage.setItem("into-admin-theme", nextTheme); }}>{adminTheme === "dark" ? "☀ 浅色模式" : "☾ 深色模式"}</button><label className="admin-font-size-control"><span>界面字号</span><input id="admin-font-size-range" type="range" min="50" max="160" step="5" value={adminFontSizeDraft} aria-label="后台界面字号" aria-valuetext={`${adminFontSizeDraft}%`} onPointerDown={() => { fontSliderDragging.current = true; }} onPointerUp={(event) => { fontSliderDragging.current = false; changeAdminFontSize(Number(event.currentTarget.value)); }} onPointerCancel={() => { fontSliderDragging.current = false; setAdminFontSizeDraft(adminFontSize); }} onBlur={(event) => { fontSliderDragging.current = false; changeAdminFontSize(Number(event.currentTarget.value)); }} onChange={(event) => previewAdminFontSize(Number(event.target.value))} /><output htmlFor="admin-font-size-range">{adminFontSizeDraft}%</output></label><span className={`admin-status is-${serviceStatus}`} role="status" aria-live="polite" title="每 30 秒检查一次后台服务"><i /> {serviceStatus === "online" ? "服务在线" : serviceStatus === "offline" ? "服务连接失败" : "正在检查服务"}</span></div></header>
+        <header><div><p>CREATOR CONSOLE / 2026</p><h1>{tab === "inbox" ? inboxView === "comments" ? "留言管理" : inboxView === "files" ? "更多内容" : "投稿信箱" : adminTabTitles[tab]}</h1></div><div className="admin-header-tools"><button className="admin-theme-toggle" type="button" aria-pressed={adminTheme === "dark"} onClick={() => { const nextTheme = adminTheme === "dark" ? "light" : "dark"; setAdminTheme(nextTheme); localStorage.setItem("into-admin-theme", nextTheme); }}>{adminTheme === "dark" ? "☀ 浅色模式" : "☾ 深色模式"}</button><label className="admin-font-size-control"><span>界面字号</span><input id="admin-font-size-range" type="range" min="50" max="160" step="5" value={adminFontSizeDraft} aria-label="后台界面字号" aria-valuetext={`${adminFontSizeDraft}%`} onPointerDown={() => { fontSliderDragging.current = true; }} onPointerUp={(event) => { fontSliderDragging.current = false; changeAdminFontSize(Number(event.currentTarget.value)); }} onPointerCancel={() => { fontSliderDragging.current = false; setAdminFontSizeDraft(adminFontSize); }} onBlur={(event) => { fontSliderDragging.current = false; changeAdminFontSize(Number(event.currentTarget.value)); }} onChange={(event) => previewAdminFontSize(Number(event.target.value))} /><output htmlFor="admin-font-size-range">{adminFontSizeDraft}%</output></label><span className={`admin-status is-${serviceStatus}`} role="status" aria-live="polite" title="每 30 秒检查一次后台服务"><i /> {serviceStatus === "online" ? "服务在线" : serviceStatus === "offline" ? "服务连接失败" : "正在检查服务"}</span></div></header>
         {tab !== "status" && tab !== "account" && tab !== "pet" && <div className="admin-autosave-bar"><AutosaveStatus {...(mediaSave.error || dirtyMediaIds.length ? mediaSave : settingsSave)} /></div>}
         {message && <div className="admin-message">{message}<button onClick={() => setMessage("")}>×</button></div>}
         <AnimatePresence initial={false} mode="wait">

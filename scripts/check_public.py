@@ -16,7 +16,7 @@ def check():
         if not p.exists(): continue
         if p.is_symlink(): errors.append((name,'symbolic link not allowed')); continue
         parts=p.relative_to(ROOT).parts
-        if any(part in {'.git','node_modules','uploads','data','backups','.dart_tool','work'} for part in parts):
+        if any(part in {'.git','node_modules','uploads','private-files','data','backups','.dart_tool','work'} for part in parts):
             errors.append((name,'private/runtime directory'))
         if p.suffix.lower() in {'.db','.sqlite','.sqlite3','.jks','.keystore','.p12','.pem','.key','.apk','.aab'}:
             errors.append((name,'database/key/build artifact'))
