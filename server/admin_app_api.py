@@ -36,8 +36,10 @@ except ModuleNotFoundError:
 
 try:
     import desktop_pet
+    from site_database import open_site_database
 except ModuleNotFoundError:
     from server import desktop_pet
+    from server.site_database import open_site_database
 
 
 try:
@@ -144,11 +146,7 @@ def _now_iso() -> str:
 
 
 def _db() -> sqlite3.Connection:
-    connection = sqlite3.connect(DB_PATH, timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA journal_mode = WAL")
-    return connection
+    return open_site_database(DB_PATH)
 
 
 def initialize_admin_app_api() -> None:
@@ -642,6 +640,7 @@ def dispatch_post(handler, path: str) -> None:
                         (salt, _password_hash(password, salt, PASSWORD_ITERATIONS)),
                     )
                 tokens = _new_session(connection)
+                connection.execute("UPDATE admins SET last_login_at=? WHERE id=1", (_now_iso(),))
                 _audit(connection, "login", request_id, "session")
                 login_security.native_success(connection)
             return _send(handler, 200, tokens)

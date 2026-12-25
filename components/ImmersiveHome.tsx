@@ -451,7 +451,8 @@ export default function ImmersiveHome({ initialRoute }: { initialRoute?: Archive
   const [showAllStories, setShowAllStories] = useState(false);
   const [selectedStory, setSelectedStory] = useState<Memory | null>(null);
   const [expandedStory, setExpandedStory] = useState<Memory | null>(null);
-  const viewRecordedRef = useRef(false);
+  const trafficPage = useRef<ArchiveRoute | null>(null);
+  const trafficVisitor = useRef("");
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const heroParallaxRef = useRef<HeroParallaxState>({ element: null, frame: 0, currentX: 0, currentY: 0, targetX: 0, targetY: 0, strength: 1 });
 
@@ -784,12 +785,6 @@ export default function ImmersiveHome({ initialRoute }: { initialRoute?: Archive
     } finally {
       setIdentityLoaded(true);
     }
-    if (!viewRecordedRef.current) {
-      viewRecordedRef.current = true;
-      request("/api/stats/view", { method: "POST", body: "{}" })
-        .then((data) => setStats((current) => ({ ...current, page_views: Number(data.page_views || 0), online: true })))
-        .catch(() => undefined);
-    }
     // Start downloading the 3D scene code immediately. As soon as content arrives,
     // its image textures enter the low-concurrency decode queue while the visitor is
     // still viewing the opening/home page, instead of waiting for an idle callback.
@@ -813,6 +808,44 @@ export default function ImmersiveHome({ initialRoute }: { initialRoute?: Archive
       .then((statData) => setStats((current) => ({ ...current, ...statData, page_views: Math.max(current.page_views, Number(statData.page_views || 0)), online: true })))
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    const identify = () => {
+      if (trafficVisitor.current) return trafficVisitor.current;
+      const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        (byte) => byte.toString(16).padStart(2, "0")).join("");
+      try {
+        const saved = localStorage.getItem("into-traffic-visitor");
+        trafficVisitor.current = saved && /^[a-f0-9]{32}$/.test(saved) ? saved : random();
+        localStorage.setItem("into-traffic-visitor", trafficVisitor.current);
+      } catch {
+        trafficVisitor.current ||= random();
+      }
+      return trafficVisitor.current;
+    };
+    const send = (heartbeat: boolean) => {
+      if (document.visibilityState !== "visible" || navigator.doNotTrack === "1") return;
+      if (!heartbeat && trafficPage.current === currentRoute) return;
+      const source = trafficPage.current ? location.origin : document.referrer && new URL(document.referrer).origin;
+      const hadPage = trafficPage.current === currentRoute;
+      trafficPage.current = currentRoute;
+      void request("/api/stats/view", { method: "POST", body: JSON.stringify({
+        visitor: identify(), page: currentRoute, source, heartbeat: heartbeat && hadPage,
+      }) }).then((data) => {
+        setStats((current) => ({ ...current, page_views: Math.max(current.page_views, Number(data.page_views || 0)), online: true }));
+      }).catch(() => {
+        if (!hadPage && trafficPage.current === currentRoute) trafficPage.current = null;
+      });
+    };
+    const onVisibilityChange = () => send(true);
+    send(false);
+    const timer = window.setInterval(onVisibilityChange, 60_000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [currentRoute]);
 
   useEffect(() => {
     if (!toast) return;

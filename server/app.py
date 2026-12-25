@@ -10,6 +10,7 @@ import secrets
 import shutil
 import smtplib
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -17,13 +18,24 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 try:
     import notes, media_thumbnails
 except ModuleNotFoundError:
     from server import notes, media_thumbnails
+
+try:
+    import visitor_analytics
+    from site_archive import integration_setting
+    from site_backup import BackupService, RequestError
+    from site_database import open_site_database
+except ModuleNotFoundError:
+    from server import visitor_analytics
+    from server.site_archive import integration_setting
+    from server.site_backup import BackupService, RequestError
+    from server.site_database import open_site_database
 
 try:
     import desktop_pet
@@ -57,6 +69,7 @@ PROCESS_STARTED_AT = time.time()
 MAX_BODY = 18 * 1024 * 1024
 PASSWORD_ITERATIONS = 600_000
 LEGACY_PASSWORD_ITERATIONS = 240_000
+BACKUPS = None
 INTRO_SETTING_DEFAULTS = {
     "intro_logo": "",
     "intro_title": "记忆档案",
@@ -333,11 +346,7 @@ def sanitize_home_visual_asset(value):
 
 
 def db():
-    connection = sqlite3.connect(DB_PATH, timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA journal_mode = WAL")
-    return connection
+    return open_site_database(DB_PATH)
 
 
 _cpu_lock = threading.Lock()
@@ -512,29 +521,34 @@ def password_hash(password, salt, iterations=PASSWORD_ITERATIONS):
 
 
 def verification_code_hash(code):
-    pepper = os.environ.get("PASSWORD_CODE_PEPPER", "")
+    pepper = integration_setting("PASSWORD_CODE_PEPPER")
     if not pepper:
         raise RuntimeError("验证码安全密钥尚未配置")
     return hmac.new(pepper.encode(), code.encode(), hashlib.sha256).hexdigest()
 
 
 def send_verification_code(recipient, code):
-    host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-    port = int(os.environ.get("SMTP_PORT", "465"))
-    username = os.environ.get("SMTP_USERNAME", "")
-    password = os.environ.get("SMTP_PASSWORD", "")
-    sender = os.environ.get("SMTP_FROM", username)
+    send_site_mail(
+        recipient, "我的记忆档案：管理员密码修改验证码",
+        f"你的管理员密码修改验证码是：{code}\n\n"
+        "验证码 10 分钟内有效。若不是你本人操作，请忽略此邮件并检查后台账号安全。",
+    )
+
+
+def send_site_mail(recipient, subject, body):
+    host = integration_setting("SMTP_HOST", "smtp.gmail.com")
+    port = int(integration_setting("SMTP_PORT", "465"))
+    username = integration_setting("SMTP_USERNAME")
+    password = integration_setting("SMTP_PASSWORD")
+    sender = integration_setting("SMTP_FROM", username)
     if not username or not password or not sender:
         raise RuntimeError("邮件服务尚未配置")
     message = EmailMessage()
-    message["Subject"] = "我的记忆档案：管理员密码修改验证码"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = recipient
-    message.set_content(
-        f"你的管理员密码修改验证码是：{code}\n\n"
-        "验证码 10 分钟内有效。若不是你本人操作，请忽略此邮件并检查后台账号安全。"
-    )
-    security = os.environ.get("SMTP_SECURITY", "ssl" if port == 465 else "starttls").lower()
+    message.set_content(body)
+    security = integration_setting("SMTP_SECURITY", "ssl" if port == 465 else "starttls").lower()
     if security == "ssl":
         with smtplib.SMTP_SSL(host, port, timeout=15) as smtp:
             smtp.login(username, password)
@@ -549,7 +563,7 @@ def send_verification_code(recipient, code):
 
 
 def verify_turnstile(token, remote_ip):
-    secret = os.environ.get("TURNSTILE_SECRET_KEY", "")
+    secret = integration_setting("TURNSTILE_SECRET_KEY")
     if not secret:
         raise RuntimeError("人机验证服务尚未配置")
     if not token:
@@ -592,12 +606,13 @@ def verify_turnstile(token, remote_ip):
     )
 
 
-def initialize():
+def initialize(keep_admin=False):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with db() as connection:
         desktop_pet.initialize(connection)
         notes.initialize(connection)
+        visitor_analytics.initialize(connection)
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS admins (
@@ -682,6 +697,9 @@ def initialize():
         admin_columns = {row["name"] for row in connection.execute("PRAGMA table_info(admins)")}
         if "username" not in admin_columns:
             connection.execute("ALTER TABLE admins ADD COLUMN username TEXT NOT NULL DEFAULT ''")
+        for column in ("created_at", "last_login_at"):
+            if column not in admin_columns:
+                connection.execute(f"ALTER TABLE admins ADD COLUMN {column} TEXT")
         submission_columns = {row["name"] for row in connection.execute("PRAGMA table_info(submissions)")}
         if "email" not in submission_columns:
             connection.execute("ALTER TABLE submissions ADD COLUMN email TEXT NOT NULL DEFAULT ''")
@@ -718,18 +736,19 @@ def initialize():
             connection.execute("UPDATE media SET sort_order=? WHERE id=?", (index, row["id"]))
         connection.execute("CREATE INDEX IF NOT EXISTS idx_media_order ON media(sort_order, id)")
         admin_username = os.environ.get("ADMIN_USERNAME", "").strip().lower()
-        if not admin_username:
-            raise RuntimeError("ADMIN_USERNAME is required")
         if connection.execute("SELECT 1 FROM admins WHERE id=1").fetchone() is None:
             initial = os.environ.get("ADMIN_PASSWORD")
-            if not initial:
-                raise RuntimeError("ADMIN_PASSWORD is required for first start")
-            salt = secrets.token_bytes(24)
-            connection.execute(
-                "INSERT INTO admins(id, username, salt, password_hash) VALUES(1, ?, ?, ?)",
-                (admin_username, salt, password_hash(initial, salt)),
-            )
-        else:
+            if len(os.environ.get("SITE_SETUP_TOKEN", "")) < 32:
+                if not admin_username or not initial:
+                    raise RuntimeError("Configure SITE_SETUP_TOKEN or ADMIN_USERNAME and ADMIN_PASSWORD")
+                salt = secrets.token_bytes(24)
+                connection.execute(
+                    "INSERT INTO admins(id, username, salt, password_hash, created_at) VALUES(1, ?, ?, ?, ?)",
+                    (admin_username, salt, password_hash(initial, salt), now_iso()),
+                )
+        elif (admin_username and not keep_admin
+              and not connection.execute("SELECT 1 FROM settings WHERE key='admin_managed_by_database'").fetchone()
+              and len(os.environ.get("SITE_SETUP_TOKEN", "")) < 32):
             connection.execute("UPDATE admins SET username=? WHERE id=1", (admin_username,))
         defaults = {
             "site_title": "我的记忆档案",
@@ -914,7 +933,29 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         return urlparse(self.path).path.rstrip("/") or "/"
 
+    def _run_request(self, operation, write=False):
+        if BACKUPS is None:
+            return operation()
+        path = self.route()
+        if (path == "/api/admin/backups" or path.startswith("/api/admin/backups/")
+                or path == "/api/setup" or path.startswith("/api/setup/")):
+            return BACKUPS.dispatch(self, path)
+        try:
+            with BACKUPS.gate.request(write or path.startswith("/api/v1/admin-app/")):
+                return operation()
+        except RequestError as exc:
+            return self.send_json(exc.status, {"error": str(exc)})
+
     def do_GET(self):
+        return self._run_request(self._get)
+
+    def do_HEAD(self):
+        return self._run_request(lambda: self.send_error(404))
+
+    def do_PUT(self):
+        return self._run_request(lambda: self.send_error(404), write=True)
+
+    def _get(self):
         path = self.route()
         if notes.dispatch(self, db, "GET", path):
             return
@@ -969,6 +1010,11 @@ class Handler(BaseHTTPRequestHandler):
             with db() as connection:
                 if path == "/api/admin/status":
                     return self.send_json(200, build_admin_server_status(connection))
+                if path == "/api/admin/analytics":
+                    days = parse_qs(urlparse(self.path).query).get("days", ["7"])[0]
+                    if days not in {"7", "30", "90"}:
+                        return self.send_json(400, {"error": "统计范围须为 7、30 或 90 天"})
+                    return self.send_json(200, visitor_analytics.summary(connection, int(days)))
                 if path == "/api/admin/comments":
                     rows = connection.execute("SELECT * FROM comments ORDER BY id DESC LIMIT 500").fetchall()
                     return self.send_json(200, {"comments": [dict(row) for row in rows]})
@@ -1061,6 +1107,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(201, {"ok": True})
 
     def do_POST(self):
+        return self._run_request(self._post, write=True)
+
+    def _post(self):
         path = self.route()
         if path == "/api/contact-files":
             self.close_connection = True
@@ -1101,6 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
                         "INSERT INTO sessions(token_hash,expires_at) VALUES(?,?)",
                         (hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + 86400),
                     )
+                    connection.execute("UPDATE admins SET last_login_at=? WHERE id=1", (now_iso(),))
                 return self.send_json(200, {"token": token})
             if path == "/api/admin/password-recovery/code":
                 try:
@@ -1181,7 +1231,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(201, {"url": f"/uploads/{name}"})
             if path == "/api/stats/view":
                 with db() as connection:
-                    connection.execute("UPDATE site_stats SET value=value+1 WHERE key='page_views'")
+                    if not isinstance(data, dict):
+                        return self.send_json(400, {"error": "统计参数无效"})
+                    if not data:
+                        # Preserve the original page counter for clients deployed before analytics.
+                        connection.execute("UPDATE site_stats SET value=value+1 WHERE key='page_views'")
+                    else:
+                        visitor_analytics.record(connection, data, self.headers, self.client_address[0])
                     row = connection.execute("SELECT value FROM site_stats WHERE key='page_views'").fetchone()
                 return self.send_json(200, {"page_views": row["value"] if row else 1})
             if path == "/api/comments":
@@ -1514,6 +1570,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(404, {"error": "未找到接口"})
 
     def do_PATCH(self):
+        return self._run_request(self._patch, write=True)
+
+    def _patch(self):
         path = self.route()
         if notes.dispatch(self, db, "PATCH", path):
             return
@@ -1563,6 +1622,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": str(exc) or "图片信息无效"})
 
     def do_DELETE(self):
+        return self._run_request(self._delete, write=True)
+
+    def _delete(self):
         path = self.route()
         if notes.dispatch(self, db, "DELETE", path):
             return
@@ -1595,7 +1657,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    BACKUPS = BackupService(sys.modules[__name__])
+    BACKUPS.startup()
     initialize()
+    BACKUPS.start_scheduler()
     host = os.environ.get("SITE_HOST", "127.0.0.1")
     port = int(os.environ.get("SITE_PORT", "8765"))
     print(f"Memory Archive API listening on {host}:{port}")

@@ -1,0 +1,14 @@
+services:
+  backend:
+    environment:
+      SITE_UPLOAD_DIR: /restore-assets/uploads
+    volumes:
+      - recovery_uploads:/restore-assets
+  web:
+    environment:
+      SITE_PUBLIC_UPLOAD_ROOT: /restore-assets/uploads
+    volumes:
+      - recovery_uploads:/restore-assets:ro
+
+volumes:
+  recovery_uploads:

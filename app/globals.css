@@ -2292,6 +2292,83 @@ body:has(.ix-image-lightbox[open]) { overflow: hidden; }
 .admin-shell[data-admin-theme="dark"] .footer-copy-settings small,
 .admin-shell[data-admin-theme="dark"] .account-security-guide > p,
 .admin-shell[data-admin-theme="dark"] .account-security-guide li span { color: #b8c7c9; }
+
+.admin-shell .admin-maintenance {
+  min-width: 0;
+  margin-block: 18px;
+  padding: clamp(14px, 3vw, 28px);
+  border: 1px solid var(--line, #dedbd5);
+  border-radius: 20px;
+  background: #faf8f4;
+  color: #202b29;
+}
+.admin-shell[data-admin-theme="dark"] .admin-maintenance {
+  color: #f1f3f4;
+  border-color: rgba(210,218,223,.2);
+  background: #202529;
+  color-scheme: dark;
+}
+.admin-maintenance p { margin-block: .5em; }
+.admin-maintenance h2, .admin-maintenance h3 { margin-block: .5em; }
+.admin-maintenance-heading, .admin-maintenance-actions, .admin-traffic-dates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .65rem;
+}
+.admin-maintenance-actions { justify-content: flex-start; margin-block: .75rem; }
+.admin-maintenance-grid, .admin-traffic-metrics, .admin-traffic-ranks, .admin-maintenance-jobs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: .75rem;
+  margin-block: .75rem;
+}
+.admin-maintenance-jobs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.admin-maintenance form, .admin-maintenance-grid label { display: grid; gap: .5rem; }
+.admin-maintenance label { max-width: 100%; }
+.admin-maintenance :is(input:not([type="checkbox"]), select, button) {
+  max-width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: .4rem .65rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.admin-maintenance button { cursor: pointer; }
+.admin-maintenance button:disabled { cursor: default; opacity: .55; }
+.admin-maintenance fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--line, #dedbd5);
+}
+.admin-maintenance input[type="checkbox"] { margin-inline-end: .35rem; }
+.admin-maintenance summary { cursor: pointer; margin-block: .65rem; }
+.admin-maintenance-scroll { overflow-x: auto; }
+.admin-maintenance table { width: 100%; border-collapse: collapse; text-align: left; }
+.admin-maintenance :is(th, td) { padding: .5rem; border-bottom: 1px solid var(--line, #dedbd5); min-width: 5rem; }
+.admin-maintenance pre { overflow: auto; max-height: 20rem; }
+.admin-maintenance-jobs article, .admin-traffic-metrics > div, .admin-traffic-ranks > section, .admin-maintenance-confirm {
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--line, #dedbd5);
+  border-radius: 12px;
+}
+.admin-maintenance-filename { overflow-wrap: anywhere; }
+.admin-maintenance-progress progress { display: block; width: 100%; }
+.admin-traffic-metrics strong { display: block; font-size: 1.5em; }
+.admin-traffic-chart { display: block; width: 100%; max-height: 220px; color: #3c8073; }
+.admin-shell[data-admin-theme="dark"] .admin-traffic-chart { color: #89cfb9; }
+.admin-traffic-ranking { list-style: none; padding: 0; }
+.admin-traffic-ranking li { display: flex; justify-content: space-between; gap: .75rem; padding-block: .2rem; }
+.admin-shell.admin-setup { display: block; min-height: 100vh; padding: clamp(10px, 4vw, 36px); }
+.admin-setup > .admin-maintenance { max-width: 900px; margin-inline: auto; }
+.admin-setup form > label input { display: block; width: 100%; }
 .admin-shell[data-admin-theme="dark"] .account-security-guide li { border-color: rgba(210,218,223,.2); }
 @container (max-width: 650px) {
   .admin-shell .pet-interaction-settings,

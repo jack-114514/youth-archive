@@ -5,7 +5,6 @@ import hmac
 from http.cookies import SimpleCookie
 import logging
 import math
-import os
 import re
 import threading
 import time
@@ -13,6 +12,11 @@ import uuid
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+
+try:
+    from site_archive import integration_setting
+except ModuleNotFoundError:
+    from server.site_archive import integration_setting
 
 EMOTIONS = ('happy', 'normal', 'shy', 'thinking', 'surprised', 'sad', 'curious', 'excited', 'confused', 'sleepy', 'angry', 'love', 'proud', 'wink')
 # Semantic actions are rendered by the original Moling animation rig.
@@ -153,7 +157,7 @@ def read(connection, public=False):
 
 def key(connection):
     row = connection.execute('SELECT api_key FROM desktop_pet_secrets WHERE id=1').fetchone()
-    return row['api_key'] if row else os.environ.get('DEEPSEEK_API_KEY', '')
+    return row['api_key'] if row else integration_setting('DEEPSEEK_API_KEY')
 
 
 def admin_read(connection):

@@ -26,7 +26,7 @@ type TimelineItem = { date: string; title: string; text: string };
 type MediaTarget = "primary" | "companion" | { id: number; field: "url" | "video_url" };
 type InboxView = "comments" | "submissions" | "files";
 type AdminDataTab = "comments" | "submissions" | "media";
-type AdminTab = "status" | AdminDataTab | "inbox" | "river" | "campus" | "timeline" | "notes" | "about" | "messages" | "images" | "intro" | "settings" | "music" | "account" | "pet";
+type AdminTab = "status" | AdminDataTab | "backups" | "inbox" | "river" | "campus" | "timeline" | "notes" | "about" | "messages" | "images" | "intro" | "settings" | "music" | "account" | "pet";
 type MediaSectionTab = "media" | "river" | "campus";
 type MediaVisibilityFlag = "show_in_stories" | "show_in_3d" | "show_on_home";
 const mediaSectionFlags: Record<MediaSectionTab, MediaVisibilityFlag> = { media: "show_in_stories", river: "show_in_3d", campus: "show_on_home" };
@@ -41,6 +41,9 @@ const mediaDestinationsForTab = (tab: MediaSectionTab): Record<MediaVisibilityFl
 const cardForTab: Partial<Record<AdminTab, HomeCardImageKey>> & Record<MediaSectionTab, HomeCardImageKey> = { media: "home_card_story_image", river: "home_card_memory_image", campus: "home_card_campus_image", timeline: "home_card_timeline_image", notes: "home_card_notes_image", about: "home_card_about_image", messages: "home_card_messages_image" };
 const isMediaSectionTab = (value: AdminTab): value is MediaSectionTab => value === "media" || value === "river" || value === "campus";
 const PetSettingsPanel = lazy(() => import("./desktop-pet/PetSettingsPanel"));
+const VisitorAnalytics = lazy(() => import("./VisitorAnalytics"));
+const BackupPanel = lazy(() => import("./SiteMaintenance").then((module) => ({ default: module.BackupPanel })));
+const SetupWizard = lazy(() => import("./SiteMaintenance").then((module) => ({ default: module.SetupWizard })));
 type AdminServiceStatus = "checking" | "online" | "offline";
 type ServerStatusSnapshot = {
   ok: boolean;
@@ -69,6 +72,7 @@ type MediaCropState = { source: string; target: MediaTarget; replaceOriginal: bo
 
 const adminNavigationItems: Array<{ key: AdminTab; label: string; icon: string }> = [
   { key: "status", label: "服务器状态", icon: "●" },
+  { key: "backups", label: "备份与恢复", icon: "⇩" },
   { key: "images", label: "内容概览", icon: "▤" },
   { key: "media", label: "青春故事集", icon: "▣" },
   { key: "inbox", label: "留言与投稿信箱", icon: "✉" },
@@ -88,6 +92,7 @@ const adminContentTabs: readonly AdminTab[] = ["images", "media", "river", "camp
 
 const adminTabTitles: Record<AdminTab, string> = {
   status: "服务器状态",
+  backups: "备份与恢复",
   comments: "留言管理",
   submissions: "投稿信箱",
   inbox: "留言与投稿信箱",
@@ -827,6 +832,16 @@ function animateSettingsDrawer(event: MouseEvent) {
 }
 
 export default function AdminDashboard() {
+  const [needsSetup, setNeedsSetup] = useState(false);
+  useEffect(() => {
+    let available = true;
+    void fetch("/api/setup", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) return;
+      const status = await response.json();
+      if (available && status.initialized === false && status.available === true) setNeedsSetup(true);
+    }).catch(() => undefined);
+    return () => { available = false; };
+  }, []);
   const reduceMotion = useReducedMotion();
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
@@ -1684,6 +1699,16 @@ export default function AdminDashboard() {
           </div>
   );
 
+  if (needsSetup) {
+    return <Suspense fallback={<main aria-busy="true">正在加载初始化向导…</main>}>
+      <SetupWizard theme={adminTheme} onComplete={() => {
+        sessionStorage.removeItem("into-admin-token");
+        setToken("");
+        setNeedsSetup(false);
+      }} />
+    </Suspense>;
+  }
+
   if (!token) {
     return (
       <main className="admin-shell login-shell" data-admin-theme={adminTheme}>
@@ -1758,6 +1783,7 @@ export default function AdminDashboard() {
             transition={{ duration: reduceMotion ? 0 : 0.28, ease: [0.22, 0.7, 0.18, 1] }}
           >
         {tab === "status" && (
+          <>
           <ServerStatusPanel
             snapshot={serverStatus}
             loading={serverStatusLoading}
@@ -1766,7 +1792,10 @@ export default function AdminDashboard() {
             onRefresh={() => { void loadServerStatus(); }}
             onNavigate={selectTab}
           />
+          <Suspense fallback={<p role="status">正在加载统计…</p>}><VisitorAnalytics token={token} /></Suspense>
+          </>
         )}
+        {tab === "backups" && <Suspense fallback={<p role="status">正在加载备份管理…</p>}><BackupPanel token={token} /></Suspense>}
         {isMediaSectionTab(tab) && <div className="settings-save-bar media-section-save-bar">
           <div><strong>{adminTabTitles[tab]}</strong><span>图片内容、标题与展示设置调整后自动保存。</span></div>
           <div className="settings-save-actions"><label className="admin-card-visibility"><input type="checkbox" checked={cardVisibility[cardForTab[tab]]} disabled={cardVisibility[cardForTab[tab]] && visibleCardCount <= 4} onChange={(event) => setCardVisible(cardForTab[tab], event.target.checked)} /><span>首页显示此卡片{visibleCardCount <= 4 ? " · 至少保留4张" : ""}</span></label></div>
@@ -1805,7 +1834,7 @@ export default function AdminDashboard() {
           </form>
         )}
         {isMediaSectionTab(tab) && <details key={`media-list-${tab}`} className="admin-settings-accordion media-list-accordion"><summary onClick={(event) => animateSettingsDrawer(event.nativeEvent)}>图片内容<span>已收录 {managedRows.length} 条 · 点击展开预览和编辑</span></summary>{renderDataList()}</details>}
-        {tab === "status" ? null : tab === "intro" ? (
+        {tab === "status" || tab === "backups" ? null : tab === "intro" ? (
           <div className="intro-admin-grid">
             <form ref={introSettingsFormRef} className="settings-form intro-settings-form" onSubmit={event => event.preventDefault()}>
               <div className="intro-quick-save">
