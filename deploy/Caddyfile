@@ -10,10 +10,12 @@
   }
   handle /api/* {
     header Cache-Control "no-store"
-    reverse_proxy backend:8765
+    reverse_proxy backend:8765 {
+      header_up X-Real-IP {client_ip}
+    }
   }
   handle_path /uploads/* {
-    root * /uploads
+    root * {$SITE_PUBLIC_UPLOAD_ROOT:/uploads}
     file_server
   }
   handle {
